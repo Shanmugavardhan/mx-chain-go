@@ -1,0 +1,513 @@
+package chronology_test
+
+import (
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/multiversx/mx-chain-core-go/core"
+	"github.com/multiversx/mx-chain-core-go/core/check"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/multiversx/mx-chain-go/common"
+	"github.com/multiversx/mx-chain-go/consensus"
+	"github.com/multiversx/mx-chain-go/consensus/chronology"
+	"github.com/multiversx/mx-chain-go/consensus/mock"
+	"github.com/multiversx/mx-chain-go/errors"
+	"github.com/multiversx/mx-chain-go/testscommon"
+	consensusMocks "github.com/multiversx/mx-chain-go/testscommon/consensus"
+	"github.com/multiversx/mx-chain-go/testscommon/enableEpochsHandlerMock"
+	"github.com/multiversx/mx-chain-go/testscommon/round"
+	statusHandlerMock "github.com/multiversx/mx-chain-go/testscommon/statusHandler"
+)
+
+func initSubroundHandlerMock() *mock.SubroundHandlerMock {
+	srm := &mock.SubroundHandlerMock{}
+	srm.CurrentCalled = func() int {
+		return 0
+	}
+	srm.NextCalled = func() int {
+		return 1
+	}
+	srm.DoWorkCalled = func(roundHandler consensus.RoundHandler) bool {
+		return false
+	}
+	srm.NameCalled = func() string {
+		return "(TEST)"
+	}
+	return srm
+}
+
+func TestChronology_NewChronologyNilRoundHandlerShouldFail(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	arg.RoundHandler = nil
+	chr, err := chronology.NewChronology(arg)
+
+	assert.Nil(t, chr)
+	assert.Equal(t, err, chronology.ErrNilRoundHandler)
+}
+
+func TestChronology_NewChronologyNilSyncerShouldFail(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	arg.SyncTimer = nil
+	chr, err := chronology.NewChronology(arg)
+
+	assert.Nil(t, chr)
+	assert.Equal(t, err, chronology.ErrNilSyncTimer)
+}
+
+func TestChronology_NewChronologyNilWatchdogShouldFail(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	arg.Watchdog = nil
+	chr, err := chronology.NewChronology(arg)
+
+	assert.Nil(t, chr)
+	assert.Equal(t, err, chronology.ErrNilWatchdog)
+}
+
+func TestChronology_NewChronologyNilAppStatusHandlerShouldFail(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	arg.AppStatusHandler = nil
+	chr, err := chronology.NewChronology(arg)
+
+	assert.Nil(t, chr)
+	assert.Equal(t, err, chronology.ErrNilAppStatusHandler)
+}
+
+func TestChronology_NewChronologyNilEnableEpochsHandlerShouldFail(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	arg.EnableEpochsHandler = nil
+	chr, err := chronology.NewChronology(arg)
+
+	assert.Nil(t, chr)
+	assert.Equal(t, err, errors.ErrNilEnableEpochsHandler)
+}
+
+func TestChronology_NewChronologyNilEnableRoundsHandlerShouldFail(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	arg.EnableRoundsHandler = nil
+	chr, err := chronology.NewChronology(arg)
+
+	assert.Nil(t, chr)
+	assert.Equal(t, err, errors.ErrNilEnableRoundsHandler)
+}
+
+func TestChronology_NewChronologyNilConfigsHandlerShouldFail(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	arg.ConfigsHandler = nil
+	chr, err := chronology.NewChronology(arg)
+
+	assert.Nil(t, chr)
+	assert.Equal(t, err, common.ErrNilCommonConfigsHandler)
+}
+
+func TestChronology_NewChronologyShouldWork(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	chr, err := chronology.NewChronology(arg)
+
+	assert.Nil(t, err)
+	assert.False(t, check.IfNil(chr))
+}
+
+func TestChronology_AddSubroundShouldWork(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	chr, _ := chronology.NewChronology(arg)
+
+	chr.AddSubround(initSubroundHandlerMock())
+	chr.AddSubround(initSubroundHandlerMock())
+	chr.AddSubround(initSubroundHandlerMock())
+
+	assert.Equal(t, 3, len(chr.SubroundHandlers()))
+}
+
+func TestChronology_RemoveAllSubroundsShouldReturnEmptySubroundHandlersArray(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	chr, _ := chronology.NewChronology(arg)
+
+	chr.AddSubround(initSubroundHandlerMock())
+	chr.AddSubround(initSubroundHandlerMock())
+	chr.AddSubround(initSubroundHandlerMock())
+
+	assert.Equal(t, 3, len(chr.SubroundHandlers()))
+	chr.RemoveAllSubrounds()
+	assert.Equal(t, 0, len(chr.SubroundHandlers()))
+}
+
+func TestChronology_StartRoundShouldReturnWhenRoundIndexIsNegative(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	roundHandlerMock := &round.RoundHandlerMock{}
+	roundHandlerMock.IndexCalled = func() int64 {
+		return -1
+	}
+	roundHandlerMock.BeforeGenesisCalled = func() bool {
+		return true
+	}
+	arg.RoundHandler = roundHandlerMock
+	chr, _ := chronology.NewChronology(arg)
+
+	srm := initSubroundHandlerMock()
+	chr.AddSubround(srm)
+	chr.SetSubroundId(0)
+	chr.StartRound()
+
+	assert.Equal(t, srm.Current(), chr.SubroundId())
+}
+
+func TestChronology_StartRoundShouldReturnWhenLoadSubroundHandlerReturnsNil(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	chr, _ := chronology.NewChronology(arg)
+
+	initSubroundHandlerMock()
+	chr.StartRound()
+
+	assert.Equal(t, -1, chr.SubroundId())
+}
+
+func TestChronology_StartRoundShouldReturnWhenDoWorkReturnsFalse(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	roundHandlerMock := &round.RoundHandlerMock{}
+	roundHandlerMock.UpdateRound(roundHandlerMock.TimeStamp(), roundHandlerMock.TimeStamp().Add(roundHandlerMock.TimeDuration()))
+	arg.RoundHandler = roundHandlerMock
+	chr, _ := chronology.NewChronology(arg)
+
+	srm := initSubroundHandlerMock()
+	chr.AddSubround(srm)
+	chr.SetSubroundId(0)
+	chr.StartRound()
+
+	assert.Equal(t, -1, chr.SubroundId())
+}
+
+func TestChronology_StartRoundShouldWork(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	roundHandlerMock := &round.RoundHandlerMock{}
+	roundHandlerMock.UpdateRound(roundHandlerMock.TimeStamp(), roundHandlerMock.TimeStamp().Add(roundHandlerMock.TimeDuration()))
+	arg.RoundHandler = roundHandlerMock
+	chr, _ := chronology.NewChronology(arg)
+
+	srm := initSubroundHandlerMock()
+	srm.DoWorkCalled = func(roundHandler consensus.RoundHandler) bool {
+		return true
+	}
+	chr.AddSubround(srm)
+	chr.SetSubroundId(0)
+	chr.StartRound()
+
+	assert.Equal(t, srm.Next(), chr.SubroundId())
+}
+
+func TestChronology_UpdateRoundShouldInitRound(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	arg.EnableRoundsHandler = &testscommon.EnableRoundsHandlerStub{
+		GetActivationRoundCalled: func(flag common.EnableRoundFlag) uint64 {
+			return 2
+		},
+	}
+	arg.EnableEpochsHandler = &enableEpochsHandlerMock.EnableEpochsHandlerStub{
+		IsFlagEnabledCalled: func(flag core.EnableEpochFlag) bool {
+			return flag == common.SupernovaFlag
+		},
+	}
+	chr, _ := chronology.NewChronology(arg)
+
+	srm := initSubroundHandlerMock()
+	wasSetBaseDurationCalled := false
+	srm.SetBaseDurationCalled = func(baseDuration time.Duration) {
+		wasSetBaseDurationCalled = true
+	}
+	chr.AddSubround(srm)
+
+	// first call, supernova not yet active
+	chr.UpdateRound()
+	require.False(t, wasSetBaseDurationCalled)
+
+	// second call, supernova activation round
+	chr.UpdateRound()
+	assert.Equal(t, srm.Current(), chr.SubroundId())
+	require.True(t, wasSetBaseDurationCalled)
+
+	// third call, coverage only after supernova
+	chr.UpdateRound()
+}
+
+func TestChronology_LoadSubroundHandlerShouldReturnNilWhenSubroundHandlerNotExists(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	chr, _ := chronology.NewChronology(arg)
+
+	assert.Nil(t, chr.LoadSubroundHandler(0))
+}
+
+func TestChronology_LoadSubroundHandlerShouldReturnNilWhenIndexIsOutOfBound(t *testing.T) {
+	t.Parallel()
+	arg := getDefaultChronologyArg()
+	chr, _ := chronology.NewChronology(arg)
+
+	chr.AddSubround(initSubroundHandlerMock())
+	chr.SetSubroundHandlers(make([]consensus.SubroundHandler, 0))
+
+	assert.Nil(t, chr.LoadSubroundHandler(0))
+}
+
+func TestChronology_InitRoundShouldNotSetSubroundWhenRoundIndexIsNegative(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	roundHandlerMock := &round.RoundHandlerMock{}
+	arg.RoundHandler = roundHandlerMock
+	arg.GenesisTime = arg.SyncTimer.CurrentTime()
+	chr, _ := chronology.NewChronology(arg)
+
+	chr.AddSubround(initSubroundHandlerMock())
+	roundHandlerMock.IndexCalled = func() int64 {
+		return -1
+	}
+	roundHandlerMock.BeforeGenesisCalled = func() bool {
+		return true
+	}
+	chr.InitRound()
+
+	assert.Equal(t, -1, chr.SubroundId())
+}
+
+func TestChronology_InitRoundShouldSetSubroundWhenRoundIndexIsPositive(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	roundHandlerMock := &round.RoundHandlerMock{}
+	roundHandlerMock.UpdateRound(roundHandlerMock.TimeStamp(), roundHandlerMock.TimeStamp().Add(roundHandlerMock.TimeDuration()))
+	arg.RoundHandler = roundHandlerMock
+	arg.GenesisTime = arg.SyncTimer.CurrentTime()
+	chr, _ := chronology.NewChronology(arg)
+
+	sr := initSubroundHandlerMock()
+	chr.AddSubround(sr)
+	chr.InitRound()
+
+	assert.Equal(t, sr.Current(), chr.SubroundId())
+}
+
+func TestChronology_StartRoundShouldNotUpdateRoundWhenCurrentRoundIsNotFinished(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	roundHandlerMock := &round.RoundHandlerMock{}
+	arg.RoundHandler = roundHandlerMock
+	arg.GenesisTime = arg.SyncTimer.CurrentTime()
+	chr, _ := chronology.NewChronology(arg)
+
+	chr.SetSubroundId(0)
+	chr.StartRound()
+
+	assert.Equal(t, int64(0), roundHandlerMock.Index())
+}
+
+func TestChronology_StartRoundShouldUpdateRoundWhenCurrentRoundIsFinished(t *testing.T) {
+	t.Parallel()
+	arg := getDefaultChronologyArg()
+	roundHandlerMock := &round.RoundHandlerMock{}
+	arg.RoundHandler = roundHandlerMock
+	arg.GenesisTime = arg.SyncTimer.CurrentTime()
+	chr, _ := chronology.NewChronology(arg)
+
+	chr.SetSubroundId(-1)
+	chr.StartRound()
+
+	assert.Equal(t, int64(1), roundHandlerMock.Index())
+}
+
+func TestChronology_CheckIfStatusHandlerWorks(t *testing.T) {
+	t.Parallel()
+
+	chanDone := make(chan bool, 2)
+	arg := getDefaultChronologyArg()
+	arg.GenesisTime = arg.SyncTimer.CurrentTime()
+	arg.AppStatusHandler = &statusHandlerMock.AppStatusHandlerStub{
+		SetUInt64ValueHandler: func(key string, value uint64) {
+			chanDone <- true
+		},
+	}
+	chr, err := chronology.NewChronology(arg)
+
+	assert.Nil(t, err)
+
+	srm := initSubroundHandlerMock()
+	srm.DoWorkCalled = func(roundHandler consensus.RoundHandler) bool {
+		return true
+	}
+
+	chr.AddSubround(srm)
+	chr.StartRound()
+
+	select {
+	case <-chanDone:
+	case <-time.After(1 * time.Second):
+		assert.Fail(t, "AppStatusHandler not working")
+	}
+}
+
+func getDefaultChronologyArg() chronology.ArgChronology {
+	return chronology.ArgChronology{
+		GenesisTime:         time.Now(),
+		RoundHandler:        &round.RoundHandlerMock{},
+		SyncTimer:           &consensusMocks.SyncTimerMock{},
+		AppStatusHandler:    statusHandlerMock.NewAppStatusHandlerMock(),
+		Watchdog:            &mock.WatchdogMock{},
+		EnableEpochsHandler: &enableEpochsHandlerMock.EnableEpochsHandlerStub{},
+		EnableRoundsHandler: &testscommon.EnableRoundsHandlerStub{},
+		ConfigsHandler:      testscommon.GetDefaultCommonConfigsHandler(),
+	}
+}
+
+func TestChronology_CloseWatchDogStop(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	stopCalled := false
+	arg.Watchdog = &mock.WatchdogMock{
+		StopCalled: func(alarmID string) {
+			stopCalled = true
+		},
+	}
+
+	chr, err := chronology.NewChronology(arg)
+	require.Nil(t, err)
+	chr.SetCancelFunc(nil)
+
+	err = chr.Close()
+	assert.Nil(t, err)
+	assert.True(t, stopCalled)
+}
+
+func TestChronology_Close(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	stopCalled := false
+	arg.Watchdog = &mock.WatchdogMock{
+		StopCalled: func(alarmID string) {
+			stopCalled = true
+		},
+	}
+
+	chr, err := chronology.NewChronology(arg)
+	require.Nil(t, err)
+
+	cancelCalled := false
+	chr.SetCancelFunc(func() {
+		cancelCalled = true
+	})
+
+	err = chr.Close()
+	assert.Nil(t, err)
+	assert.True(t, stopCalled)
+	assert.True(t, cancelCalled)
+}
+
+func TestChronology_StartRounds(t *testing.T) {
+	t.Parallel()
+
+	t.Run("before supernova", func(t *testing.T) {
+		t.Parallel()
+
+		arg := getDefaultChronologyArg()
+
+		chr, err := chronology.NewChronology(arg)
+		require.Nil(t, err)
+		doneFuncCalled := false
+
+		ctx := &mock.ContextMock{
+			DoneFunc: func() <-chan struct{} {
+				done := make(chan struct{})
+				close(done)
+				doneFuncCalled = true
+				return done
+			},
+		}
+		chr.StartRoundsTest(ctx)
+		assert.True(t, doneFuncCalled)
+	})
+
+	t.Run("with goroutine call, after supernova", func(t *testing.T) {
+		t.Parallel()
+
+		arg := getDefaultChronologyArg()
+		arg.EnableEpochsHandler = &enableEpochsHandlerMock.EnableEpochsHandlerStub{
+			IsFlagEnabledCalled: func(flag core.EnableEpochFlag) bool {
+				return flag == common.SupernovaFlag
+			},
+		}
+
+		updateRoundCalled := &atomic.Bool{}
+		updateRoundCalled.Store(false)
+
+		arg.RoundHandler = &round.RoundHandlerMock{
+			UpdateRoundCalled: func(t1, t2 time.Time) {
+				updateRoundCalled.Store(true)
+			},
+		}
+
+		chr, err := chronology.NewChronology(arg)
+		require.Nil(t, err)
+
+		chr.StartRounds()
+
+		time.Sleep(5 * time.Millisecond)
+
+		require.True(t, updateRoundCalled.Load())
+	})
+}
+
+func TestChronology_StartRoundsShouldWork(t *testing.T) {
+	t.Parallel()
+
+	arg := getDefaultChronologyArg()
+	roundHandlerMock := &round.RoundHandlerMock{}
+	roundHandlerMock.UpdateRound(roundHandlerMock.TimeStamp(), roundHandlerMock.TimeStamp().Add(roundHandlerMock.TimeDuration()))
+	arg.RoundHandler = roundHandlerMock
+	chr, _ := chronology.NewChronology(arg)
+
+	srm := initSubroundHandlerMock()
+	srm.DoWorkCalled = func(roundHandler consensus.RoundHandler) bool {
+		return true
+	}
+	chr.AddSubround(srm)
+	chr.SetSubroundId(1)
+	chr.StartRounds()
+	defer chr.Close()
+
+	assert.Equal(t, srm.Next(), chr.SubroundId())
+	time.Sleep(time.Millisecond * 10)
+}
