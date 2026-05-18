@@ -1,6 +1,6 @@
 module github.com/multiversx/mx-chain-go
 
-go 1.23.0
+go 1.25.0
 
 require (
 	github.com/beevik/ntp v1.3.0
@@ -36,7 +36,7 @@ require (
 	github.com/urfave/cli v1.22.16
 	golang.org/x/crypto v0.35.0
 	golang.org/x/exp v0.0.0-20250128182459-e0ece0dbea4c
-	golang.org/x/sync v0.11.0
+	golang.org/x/sync v0.20.0
 	gopkg.in/go-playground/validator.v8 v8.18.2
 )
 
